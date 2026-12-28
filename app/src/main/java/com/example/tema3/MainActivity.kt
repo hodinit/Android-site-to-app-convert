@@ -20,11 +20,30 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+import android.webkit.WebResourceResponse
+import java.io.ByteArrayInputStream
 
 class MainActivity : AppCompatActivity() {
 
     private val homeUrl = "https://jamilacuisine.ro/"
     private val allowedHost = "jamilacuisine.ro"
+
+    private val blockedHosts = setOf(
+        "doubleclick.net",
+        "googlesyndication.com",
+        "googleadservices.com",
+        "adservice.google.com",
+        "adnxs.com",
+        "taboola.com",
+        "outbrain.com"
+    )
+
+    private fun isBlockedHost(host: String): Boolean {
+        val cleanHost = host.lowercase()
+        return cleanHost.isNotEmpty() &&
+                blockedHosts.any { cleanHost == it || cleanHost.endsWith(".$it") }
+    }
+
 
     private lateinit var webView: WebView
     private lateinit var swipeRefresh: SwipeRefreshLayout
@@ -109,13 +128,35 @@ class MainActivity : AppCompatActivity() {
                 val isOwnSite = (scheme == "https" || scheme == "http") &&
                         (host == allowedHost || host.endsWith(".$allowedHost"))
 
-                return if (isOwnSite) {
-                    false
-                } else {
-                    runCatching { startActivity(Intent(Intent.ACTION_VIEW, uri)) }
-                    true
+                return when {
+                    isOwnSite -> false
+                    isBlockedHost(host) -> true // Silently drop redirects to blocked ad domains
+                    else -> {
+                        runCatching { startActivity(Intent(Intent.ACTION_VIEW, uri)) }
+                        true
+                    }
                 }
+
             }
+
+            override fun shouldInterceptRequest(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): WebResourceResponse? {
+                val host = request?.url?.host ?: return super.shouldInterceptRequest(view, request)
+
+                // Only block subresources (scripts, images, iframes), not main page navigation
+                if (request.isForMainFrame == false && isBlockedHost(host)) {
+                    return WebResourceResponse(
+                        "text/plain",
+                        "utf-8",
+                        ByteArrayInputStream(ByteArray(0))
+                    )
+                }
+
+                return super.shouldInterceptRequest(view, request)
+            }
+
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 mainFrameError = false
@@ -127,6 +168,17 @@ class MainActivity : AppCompatActivity() {
                 if (!mainFrameError) {
                     errorLayout.visibility = View.GONE
                     swipeRefresh.visibility = View.VISIBLE
+                    val hideAdsJs = """
+                        (function() {
+                            if (document.getElementById('hide-ads-style')) return;
+                            var style = document.createElement('style');
+                            style.id = 'hide-ads-style';
+                            style.textContent = 'ins.adsbygoogle, [id^="google_ads_iframe"] { display: none !important; }';
+                            (document.head || document.documentElement).appendChild(style);
+                        })();
+                    """.trimIndent()
+                    view?.evaluateJavascript(hideAdsJs, null)
+
                 }
                 updateBackCallback()
             }
